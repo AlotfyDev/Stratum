@@ -167,7 +167,54 @@ class FileSystemNode(VersionedMixin):
     def compute_relative_between(self, target: "FileSystemNode", registry: "FileSystemRegistry") -> PurePath: ...
 ```
 
-### 3.5 FileNode
+### 3.5 Content (Composed Component for FileNode)
+
+Every `FileNode` composes a `Content` sub-component that manages the actual file data.
+
+```python
+class ContentEncoding(str, Enum):
+    UTF8 = "utf-8"
+    ASCII = "ascii"
+    LATIN1 = "latin-1"
+    BINARY = "binary"
+    BASE64 = "base64"
+
+class FileType(str, Enum):
+    TEXT = "text"
+    CODE = "code"
+    BINARY = "binary"
+    MARKUP = "markup"
+    DATA = "data"
+    UNKNOWN = "unknown"
+
+class Content(VersionedMixin):
+    """
+    Composed sub-component of FileNode that manages file content.
+    Separated from FileNode to allow lazy loading and independent caching.
+    """
+    file_id: UUID
+    raw_data: Optional[bytes] = None           # Lazy-loaded on demand
+    text_content: Optional[str] = None         # Decoded text (for text/code files)
+    encoding: ContentEncoding = ContentEncoding.UTF8
+    file_type: FileType = FileType.UNKNOWN
+    content_hash: str = ""                     # SHA256 for dedup/change detection
+    content_size: int = 0                      # Size in bytes
+    line_count: int = 0                        # For text/code files
+    mime_type: Optional[str] = None
+    last_content_read: Optional[datetime] = None
+    
+    # Embedding reference (links to Embedding model)
+    embedding_id: Optional[UUID] = None
+    
+    def load_from_path(self, path: str) -> None: ...
+    def compute_hash(self) -> str: ...
+    def detect_type(self) -> FileType: ...
+    def detect_encoding(self) -> ContentEncoding: ...
+    def get_text_preview(self, lines: int = 10) -> str: ...
+    def is_binary(self) -> bool: ...
+```
+
+### 3.5.1 FileNode (Updated)
 
 ```python
 class FileNode(FileSystemNode):
@@ -176,6 +223,9 @@ class FileNode(FileSystemNode):
     modified_time: Optional[datetime] = None
     created_time: Optional[datetime] = None
     accessed_time: Optional[datetime] = None
+    
+    # Composed content component (lazy-loaded)
+    content: Optional[Content] = None
 ```
 
 ### 3.6 FolderNode
@@ -375,14 +425,333 @@ class SemanticRelationRegistry(BaseModel):
         ...
 ```
 
-## 4. Cross-Platform Path Handling
+### 3.12 Embeddings Model (Semantic Similarity)
+
+Vector embeddings for content similarity search.
+
+```python
+class EmbeddingModel(str, Enum):
+    TEXT_EMBEDDING_3_SMALL = "text-embedding-3-small"
+    TEXT_EMBEDDING_3_LARGE = "text-embedding-3-large"
+    ALL_MINILM_L6_V2 = "all-MiniLM-L6-v2"
+    CUSTOM = "custom"
+
+class SimilarityMetric(str, Enum):
+    COSINE = "cosine"
+    EUCLIDEAN = "euclidean"
+    DOT_PRODUCT = "dot_product"
+    MANHATTAN = "manhattan"
+
+class Embedding(VersionedMixin):
+    """
+    Represents a vector embedding for a file's content.
+    Used for semantic similarity search between files.
+    """
+    id: UUID = Field(default_factory=uuid4)
+    source_file_id: UUID                      # Links to FileNode.content
+    vector: list[float]                        # The embedding vector
+    model: EmbeddingModel
+    dimensions: int                            # Vector dimensionality (e.g., 384, 1536, 3072)
+    similarity_metric: SimilarityMetric = SimilarityMetric.COSINE
+    content_hash: str                          # For cache invalidation
+    created_at: datetime = Field(default_factory=datetime.now)
+    
+    class Config:
+        # Pydantic v2: allow numpy arrays or large lists
+        arbitrary_types_allowed = True
+
+class EmbeddingRegistry(BaseModel):
+    """
+    Registry for all embeddings. Supports similarity queries.
+    """
+    embeddings: dict[UUID, Embedding] = {}
+    file_id_index: dict[UUID, UUID] = {}       # file_id → embedding_id
+    
+    def add_embedding(self, embedding: Embedding) -> None: ...
+    def get_embedding(self, embedding_id: UUID) -> Embedding: ...
+    def get_embedding_for_file(self, file_id: UUID) -> Optional[Embedding]: ...
+    
+    def find_similar(self, target_embedding_id: UUID, threshold: float = 0.8, limit: int = 10) -> list[tuple[UUID, float]]:
+        """Find embeddings similar to target, return (id, similarity_score)."""
+        ...
+    
+    def find_similar_by_vector(self, vector: list[float], threshold: float = 0.8, limit: int = 10) -> list[tuple[UUID, float]]:
+        """Find embeddings similar to a raw vector."""
+        ...
+    
+    def compute_similarity(self, id_a: UUID, id_b: UUID) -> float: ...
+    
+    def bulk_similarity(self, embedding_ids: list[UUID]) -> dict[tuple[UUID, UUID], float]:
+        """Compute pairwise similarity for a set of embeddings (optimized batch)."""
+        ...
+```
+
+### 3.13 Content vs Context - Distinction
+
+**Content** = File data (raw bytes, text, encoding, hash) → managed by `Content` entity
+**Context** = Semantic grouping (participants, relations, scope) → managed by `Context` entity
+
+These are completely separate concepts:
+- Content is about **what** a file contains
+- Context is about **why** files are grouped together semantically
+
+## 4. Persistence Layer (Adapter Pattern)
+
+All persistence goes through **adapters** - zero coupling to any provider.
+
+### 4.1 Base Adapter Interface
+
+```python
+class PersistenceAdapter(ABC):
+    """Abstract base for all persistence adapters."""
+    
+    @abstractmethod
+    def initialize(self, config: dict[str, Any]) -> None: ...
+    
+    @abstractmethod
+    def save_registry(self, registry: FileSystemRegistry) -> None: ...
+    
+    @abstractmethod
+    def load_registry(self) -> FileSystemRegistry: ...
+    
+    @abstractmethod
+    def save_node(self, node: FileSystemNode) -> None: ...
+    
+    @abstractmethod
+    def load_node(self, node_id: UUID) -> FileSystemNode: ...
+    
+    @abstractmethod
+    def delete_node(self, node_id: UUID) -> None: ...
+    
+    @abstractmethod
+    def save_layer(self, layer: Layer) -> None: ...
+    
+    @abstractmethod
+    def load_layer(self, depth: int) -> Layer: ...
+    
+    @abstractmethod
+    def save_context(self, context: Context) -> None: ...
+    
+    @abstractmethod
+    def load_context(self, context_id: UUID) -> Context: ...
+    
+    @abstractmethod
+    def save_embedding(self, embedding: Embedding) -> None: ...
+    
+    @abstractmethod
+    def load_embedding(self, embedding_id: UUID) -> Embedding: ...
+    
+    @abstractmethod
+    def close(self) -> None: ...
+```
+
+### 4.2 Graph Database Adapter
+
+```python
+class GraphDBAdapter(PersistenceAdapter):
+    """
+    Adapter for graph databases (Neo4j, Amazon Neptune, etc.)
+    Ideal for: semantic relations, context graphs, path queries
+    """
+    
+    # Nodes → Graph vertices with properties
+    # Relations → Graph edges with weights/types
+    # Contexts → Subgraphs with labels
+    
+    def find_connected_components(self) -> list[list[UUID]]:
+        """Find disconnected clusters in the semantic graph."""
+        ...
+    
+    def get_shortest_path(self, source_id: UUID, target_id: UUID) -> list[UUID]:
+        """Shortest path in the semantic relation graph."""
+        ...
+    
+    def get_centrality_scores(self) -> dict[UUID, float]:
+        """Node centrality in the semantic graph."""
+        ...
+```
+
+### 4.3 Relational Database Adapter
+
+```python
+class RelationalDBAdapter(PersistenceAdapter):
+    """
+    Adapter for relational databases (PostgreSQL, SQLite, MySQL)
+    Ideal for: structured queries, transactions, ACID compliance
+    """
+    
+    # Schema:
+    # - nodes (id, type, name, absolute_path, depth, parent_id, state, version, ...)
+    # - file_nodes (node_id, size, extension, modified_time, ...)
+    # - folder_nodes (node_id, file_children, folder_children, ...)
+    # - layers (depth, name, file_count, folder_count, total_size, ...)
+    # - layer_nodes (layer_depth, node_id)
+    # - semantic_relations (id, type, source_id, target_id, direction, confidence, ...)
+    # - contexts (id, name, scope, description, ...)
+    # - context_participants (context_id, node_id)
+    # - context_relations (context_id, relation_id)
+    # - embeddings (id, source_file_id, vector, model, dimensions, ...)
+    # - contents (file_id, encoding, file_type, content_hash, content_size, ...)
+    
+    def query_nodes_by_type(self, extension: str) -> list[FileSystemNode]: ...
+    def query_nodes_by_state(self, state: NodeState) -> list[FileSystemNode]: ...
+    def query_nodes_by_depth_range(self, min_depth: int, max_depth: int) -> list[FileSystemNode]: ...
+    def transaction(self) -> ContextManager: ...
+```
+
+### 4.4 NoSQL / Document Database Adapter
+
+```python
+class NoSQLAdapter(PersistenceAdapter):
+    """
+    Adapter for document databases (MongoDB, DynamoDB, CouchDB)
+    Ideal for: flexible schemas, hierarchical storage, fast reads
+    """
+    
+    # Each node stored as a document with embedded children/references
+    # Layer documents with embedded node references
+    # Context documents with embedded participant/relation lists
+    
+    def aggregate_layer_stats(self) -> list[dict[str, Any]]: ...
+    def search_by_metadata(self, key: str, value: Any) -> list[FileSystemNode]: ...
+    def full_text_search(self, query: str) -> list[UUID]: ...
+```
+
+## 5. Cache/Memory Layer (Adapter Pattern)
+
+All caching goes through **adapters** - zero coupling to any provider.
+
+### 5.1 Base Cache Adapter
+
+```python
+class CacheAdapter(ABC):
+    """Abstract base for all cache adapters."""
+    
+    @abstractmethod
+    def get(self, key: str) -> Optional[Any]: ...
+    
+    @abstractmethod
+    def set(self, key: str, value: Any, ttl: Optional[int] = None) -> None: ...
+    
+    @abstractmethod
+    def delete(self, key: str) -> None: ...
+    
+    @abstractmethod
+    def exists(self, key: str) -> bool: ...
+    
+    @abstractmethod
+    def clear(self) -> None: ...
+    
+    @abstractmethod
+    def get_stats(self) -> dict[str, Any]: ...
+```
+
+### 5.2 Cache Strategies for Embeddings
+
+**Option 1: In-Memory LRU Cache**
+- `functools.lru_cache` or custom LRU
+- Fast, but memory-bound
+- Best for: small codebases (<10k files)
+- TTL: None (embeddings don't expire until content changes)
+
+**Option 2: Tiered Cache (RAM → Disk → DB)**
+- L1: In-memory dict (hot embeddings)
+- L2: Local disk cache (pickle/joblib serialized vectors)
+- L3: Database (persistent storage)
+- Best for: medium-large codebases
+
+**Option 3: Embedding-Specific Cache**
+- Keyed by `content_hash` (not file path)
+- Auto-invalidation when content changes
+- Pre-computed similarity matrix for frequently accessed embeddings
+
+### 5.3 Embedding Cache Adapter
+
+```python
+class EmbeddingCacheAdapter(CacheAdapter):
+    """
+    Specialized cache for embeddings with encode/decode operations.
+    """
+    
+    def get_embedding(self, file_id: UUID) -> Optional[Embedding]: ...
+    def cache_embedding(self, file_id: UUID, embedding: Embedding, ttl: int = 0) -> None: ...
+    
+    def encode(self, content: str, model: EmbeddingModel) -> list[float]:
+        """
+        Encode text content to vector.
+        Caches result by content_hash to avoid recomputation.
+        """
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        cache_key = f"embedding:{model.value}:{content_hash}"
+        
+        cached = self.get(cache_key)
+        if cached:
+            return cached
+        
+        vector = self._encoder.encode(content, model=model)
+        self.set(cache_key, vector)
+        return vector
+    
+    def decode(self, embedding_id: UUID) -> Optional[str]:
+        """
+        Reverse operation: find the original content that produced this embedding.
+        Only possible if content is cached.
+        """
+        cache_key = f"content:{embedding_id}"
+        return self.get(cache_key)
+    
+    def invalidate_by_hash(self, content_hash: str) -> None:
+        """Invalidate cached embedding when content changes."""
+        ...
+    
+    def get_cache_key(self, content_hash: str, model: EmbeddingModel) -> str:
+        """Generate consistent cache key."""
+        return f"emb:{model.value}:{content_hash}"
+```
+
+### 5.4 Node Cache Adapter
+
+```python
+class NodeCacheAdapter(CacheAdapter):
+    """
+    Cache for FileSystemNode objects.
+    Supports lazy loading and state-aware caching.
+    """
+    
+    def get_node(self, node_id: UUID) -> Optional[FileSystemNode]: ...
+    def cache_node(self, node: FileSystemNode, ttl: int = 3600) -> None: ...
+    
+    def invalidate_node(self, node_id: UUID) -> None: ...
+    def invalidate_by_state(self, state: NodeState) -> None: ...
+    
+    def get_parent_chain(self, node_id: UUID) -> list[FileSystemNode]:
+        """Cached parent chain traversal."""
+        ...
+    
+    def prefetch_layer(self, depth: int) -> None:
+        """Prefetch all nodes at a given depth."""
+        ...
+```
+
+### 5.5 Cache Invalidation Strategy
+
+```python
+class CacheInvalidationPolicy(str, Enum):
+    ON_WRITE = "on_write"           # Invalidate on any mutation
+    TTL_BASED = "ttl_based"         # Time-to-live expiration
+    LRU = "lru"                     # Least recently used eviction
+    CONTENT_HASH = "content_hash"   # Invalidate when content hash changes
+    VERSION_BASED = "version_based" # Invalidate when node.version changes
+```
+
+## 7. Cross-Platform Path Handling
 
 - Store `absolute_path` as string (OS-native from scan)
 - Convert to `PurePath` for computation
 - `cross_platform_path(platform: OSPlatform)` renders for any target OS
 - `PureWindowsPath` / `PurePosixPath` for conversion
 
-## 5. Relative Path Computation
+## 8. Relative Path Computation
 
 ### Core Operations:
 1. **From StartingPoint**: `node.relative_to(starting_point)`
@@ -391,7 +760,7 @@ class SemanticRelationRegistry(BaseModel):
 
 All operations use absolute paths as ground truth, computed via `pathlib.PurePath.relative_to()`.
 
-## 6. Insights & Analytics
+## 9. Insights & Analytics
 
 ### Layer-based:
 - Files/folders per layer
@@ -411,19 +780,43 @@ All operations use absolute paths as ground truth, computed via `pathlib.PurePat
 
 ### Context-based:
 - Context size (participants count)
-- Relation density within context
-- Cross-context node overlap
-- Context clustering analysis
+- Semantic relation density within context
+- Cross-context semantic overlap (shared nodes/relations)
+- Context clustering and grouping analysis
 
 ### Semantic Graph:
 - Relation type distribution
 - Graph connectivity metrics
 - Orphan nodes (no semantic relations)
 - Highly connected hubs (nodes with many relations)
+- Semantic clusters (densely connected subgraphs)
 
-## 7. Configuration
+### Content/Embedding-based:
+- Embedding coverage (% of files with embeddings)
+- Similarity distribution (average cosine similarity)
+- Duplicate detection (identical content_hash)
+- Semantic outlier files (dissimilar from neighbors)
+
+## 10. Configuration
 
 ```python
+class PersistenceConfig(BaseModel):
+    adapter_type: str  # "graph" | "relational" | "nosql"
+    connection_string: str
+    options: dict[str, Any] = {}
+
+class CacheConfig(BaseModel):
+    adapter_type: str  # "memory" | "tiered" | "redis"
+    max_size: int = 1000
+    ttl: int = 3600
+    eviction_policy: CacheInvalidationPolicy = CacheInvalidationPolicy.LRU
+
+class EmbeddingConfig(BaseModel):
+    model: EmbeddingModel = EmbeddingModel.ALL_MINILM_L6_V2
+    similarity_metric: SimilarityMetric = SimilarityMetric.COSINE
+    batch_size: int = 32
+    cache_enabled: bool = True
+
 class ScanConfig(BaseModel):
     starting_point: str  # Absolute path to scan root
     max_depth: Optional[int] = None
@@ -431,27 +824,43 @@ class ScanConfig(BaseModel):
     follow_symlinks: bool = False
     extensions_filter: Optional[list[str]] = None
     platform: OSPlatform = OSPlatform.WINDOWS
+    persistence: Optional[PersistenceConfig] = None
+    cache: Optional[CacheConfig] = None
+    embeddings: Optional[EmbeddingConfig] = None
 ```
 
-## 8. Module Structure
+## 11. Module Structure
 
 ```
 src/
 ├── models/
-│   ├── enums.py              # NodeState, OSPlatform, SemanticRelationType, ContextScope, RelationDirection
+│   ├── enums.py              # NodeState, OSPlatform, SemanticRelationType, ContextScope, RelationDirection, ContentEncoding, FileType, EmbeddingModel, SimilarityMetric, CacheInvalidationPolicy
 │   ├── mixins.py             # VersionedMixin
 │   ├── semantic_relations.py # SemanticRelation, NodeSemanticRegistry, SemanticRelationRegistry
 │   ├── context.py            # Context, ContextRegistry
+│   ├── content.py            # Content
+│   ├── embeddings.py         # Embedding, EmbeddingRegistry
 │   ├── layer.py              # Layer
 │   ├── nodes.py              # FileSystemNode, FileNode, FolderNode
 │   ├── starting_point.py     # StartingPointNode
 │   └── registry.py           # FileSystemRegistry
+├── persistence/
+│   ├── base.py               # PersistenceAdapter (ABC)
+│   ├── graph_db.py           # GraphDBAdapter
+│   ├── relational_db.py      # RelationalDBAdapter
+│   └── nosql.py              # NoSQLAdapter
+├── cache/
+│   ├── base.py               # CacheAdapter (ABC)
+│   ├── memory.py             # InMemoryCache
+│   ├── tiered.py             # TieredCache
+│   └── embedding_cache.py    # EmbeddingCacheAdapter
 ├── scanner.py                # FileSystemScanner
 ├── path_utils.py             # Cross-platform path utilities
-└── insights.py               # Analytics engine
+├── insights.py               # Analytics engine
+└── encoder.py                # Embedding encoder wrapper
 ```
 
-## 9. State Machine Flow
+## 12. State Machine Flow
 
 ```
 CREATED → RECENTLY_UPDATED → RENAMED → DELETED
@@ -460,3 +869,28 @@ CREATED → RECENTLY_UPDATED → RENAMED → DELETED
                 ↓
         RECENTLY_UPDATED (on modification)
 ```
+
+## 13. Architecture Decisions
+
+### 13.1 Adapter Pattern for Persistence
+- Zero coupling to any database provider
+- Easy to swap providers without changing domain logic
+- Each adapter handles its own serialization/deserialization
+- Registry → adapter → provider (clean separation)
+
+### 13.2 Adapter Pattern for Cache
+- Embedding encode/decode operations are expensive → caching is critical
+- Cache keyed by `content_hash` not `file_path` (content can move, hash stays same)
+- TTL = 0 for embeddings (don't expire, only invalidate on content change)
+- Tiered cache recommended for production: RAM (hot) → Disk (warm) → DB (cold)
+
+### 13.3 Content vs Context Separation
+- **Content** = file data (bytes, text, encoding, hash)
+- **Context** = semantic grouping (participants, relations, scope)
+- Completely different concerns, different lifecycles, different caches
+
+### 13.4 Embedding Strategy
+- Generate embeddings only for text/code files (skip binary)
+- Cache embeddings by content hash
+- Batch encode during scan (not on-demand)
+- Use `all-MiniLM-L6-v2` (384 dims) for offline, `text-embedding-3-small` (1536) for API-based
