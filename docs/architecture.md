@@ -876,7 +876,211 @@ All operations use absolute paths as ground truth, computed via `pathlib.PurePat
 - Duplicate detection (identical content_hash)
 - Semantic outlier files (dissimilar from neighbors)
 
-## 10. Configuration
+## 10. Presentation Domain
+
+The Presentation layer is a **thin, logic-free interface** that delegates all work to the business layer.
+
+### 10.1 Architecture Principle
+
+```
+Presentation Layer (CLI/API/GUI)
+        ↓
+   Business Layer (FileSystemRegistry, Scanner, Insights)
+        ↓
+   Infrastructure Layer (Persistence Adapters, Cache Adapters)
+```
+
+**Rules:**
+- Presentation layer **MUST NOT** contain business logic
+- Presentation layer **ONLY** handles: input parsing, validation, formatting output, error display
+- All business operations go through `FileSystemRegistry` and use cases
+- Presentation layer is **pluggable** - we can add API or GUI later without touching business logic
+
+### 10.2 CLI Interface
+
+```python
+class CLIPresenter:
+    """
+    Lightweight CLI wrapper around business logic.
+    Uses dependency injection to access business services.
+    """
+    
+    def __init__(self, registry: FileSystemRegistry, scanner: FileSystemScanner, insights: InsightsEngine): ...
+    
+    def scan(self, starting_point: str, max_depth: int | None = None, include_hidden: bool = False) -> int:
+        """
+        CLI command: scan a directory.
+        Delegates to FileSystemScanner.scan().
+        Returns exit code.
+        """
+        ...
+    
+    def show_layers(self, format: str = "table") -> int:
+        """Display layer information in various formats."""
+        ...
+    
+    def show_context(self, context_name: str, format: str = "json") -> int: ...
+    
+    def find_similar(self, file_path: str, threshold: float = 0.8) -> int: ...
+    
+    def export(self, output_path: str, format: str = "json") -> int:
+        """Export registry to artifact format."""
+        ...
+    
+    def show_graph_stats(self) -> int: ...
+```
+
+### 10.3 Input/Output Contracts
+
+**Input Models** (Pydantic, used by CLI for validation only):
+```python
+class ScanCommandInput(BaseModel):
+    starting_point: str = Field(..., description="Absolute path to scan root")
+    max_depth: Optional[int] = None
+    include_hidden: bool = False
+    follow_symlinks: bool = False
+    
+class ExportCommandInput(BaseModel):
+    output_path: str
+    format: str = "json"
+    include_embeddings: bool = False
+```
+
+**Output Models** (Pydantic, used to format output consistently):
+```python
+class ScanResultOutput(BaseModel):
+    files_scanned: int
+    folders_scanned: int
+    layers_created: int
+    duration_seconds: float
+    errors: list[str] = []
+
+class SimilarityResultOutput(BaseModel):
+    source_file: str
+    similar_files: list[tuple[str, float]]  # (path, similarity_score)
+```
+
+### 10.4 Error Handling in Presentation Layer
+
+```python
+class PresentationError(Exception):
+    """Errors specific to presentation layer (formatting, display issues)."""
+    pass
+
+def handle_business_error(error: Exception) -> tuple[int, str]:
+    """
+    Map business/infrastructure errors to user-friendly CLI messages.
+    Returns (exit_code, message).
+    """
+    if isinstance(error, FileNotFoundError):
+        return (1, f"Starting point not found: {error.filename}")
+    elif isinstance(error, PermissionError):
+        return (1, f"Permission denied: {error.filename}")
+    elif isinstance(error, CacheError):
+        return (0, f"Warning: Cache operation failed, continuing without cache.")
+    else:
+        return (1, f"Unexpected error: {str(error)}")
+```
+
+## 11. Artifacts & Export Schemas
+
+Artifacts are **read-only snapshots** of the system state, used for sharing, reporting, or visualization.
+
+### 11.1 Export Formats
+
+```python
+class ExportFormat(str, Enum):
+    JSON = "json"           # Full registry dump
+    GRAPHML = "graphml"     # Graph visualization format (Neo4j, Gephi compatible)
+    CSV = "csv"             # Flat tabular export
+    MARKDOWN = "markdown"   # Human-readable report
+    PLANTUML = "plantuml"   # Diagram generation
+    CUSTOM = "custom"       # User-defined template
+```
+
+### 11.2 Artifact Registry
+
+```python
+class ArtifactRegistry(BaseModel):
+    """
+    Manages exported artifacts.
+    Does NOT modify the main registry - read-only snapshots.
+    """
+    artifacts: dict[UUID, ExportArtifact] = {}
+    
+    def create_artifact(self, registry: FileSystemRegistry, format: ExportFormat, options: dict[str, Any]) -> UUID: ...
+    def get_artifact(self, artifact_id: UUID) -> ExportArtifact: ...
+    def delete_artifact(self, artifact_id: UUID) -> None: ...
+    def list_artifacts(self) -> list[dict[str, Any]]: ...
+```
+
+### 11.3 Export Schemas
+
+**JSON Export Schema:**
+```json
+{
+  "version": "1.0",
+  "exported_at": "2026-05-18T10:00:00Z",
+  "starting_point": "/path/to/root",
+  "summary": {
+    "total_files": 1500,
+    "total_folders": 200,
+    "total_layers": 5,
+    "total_contexts": 3,
+    "total_relations": 45
+  },
+  "layers": [...],
+  "nodes": [...],
+  "relations": [...],
+  "contexts": [...]
+}
+```
+
+**GraphML Export Schema** (for visualization tools):
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<graphml>
+  <key id="depth" for="node" attr.name="depth" attr.type="int"/>
+  <key id="state" for="node" attr.name="state" attr.type="string"/>
+  <key id="relation_type" for="edge" attr.name="type" attr.type="string"/>
+  <graph id="fs_graph" edgedefault="directed">
+    <node id="uuid-1">
+      <data key="depth">0</data>
+      <data key="state">created</data>
+    </node>
+    <edge source="uuid-1" target="uuid-2">
+      <data key="relation_type">depends_on</data>
+    </edge>
+  </graph>
+</graphml>
+```
+
+**Markdown Report Schema:**
+```markdown
+# File System Analysis Report
+
+**Starting Point**: /path/to/root
+**Generated**: 2026-05-18
+
+## Summary
+| Metric | Count |
+|--------|-------|
+| Files | 1,500 |
+| Folders | 200 |
+| Layers | 5 |
+
+## Layer Distribution
+| Depth | Files | Folders | Total Size |
+|-------|-------|---------|------------|
+| 0 | 10 | 5 | 10 MB |
+| 1 | 150 | 30 | 100 MB |
+
+## Top Contexts
+1. **Backend API** (45 participants, 12 relations)
+2. **Frontend Components** (30 participants, 8 relations)
+```
+
+## 12. Configuration
 
 ```python
 class PersistenceConfig(BaseModel):
@@ -911,12 +1115,12 @@ class ScanConfig(BaseModel):
     embeddings: Optional[EmbeddingConfig] = None
 ```
 
-## 11. Module Structure
+## 13. Module Structure
 
 ```
 src/
 ├── models/
-│   ├── enums.py              # NodeState, OSPlatform, SemanticRelationType, ContextScope, RelationDirection, ContentEncoding, FileType, EmbeddingModel, SimilarityMetric, CacheInvalidationPolicy
+│   ├── enums.py              # NodeState, OSPlatform, SemanticRelationType, ContextScope, RelationDirection, ContentEncoding, FileType, EmbeddingModel, SimilarityMetric, CacheInvalidationPolicy, ExportFormat
 │   ├── mixins.py             # VersionedMixin
 │   ├── semantic_relations.py # SemanticRelation, NodeSemanticRegistry, SemanticRelationRegistry
 │   ├── context.py            # Context, ContextRegistry
@@ -938,13 +1142,21 @@ src/
 │   ├── graph_cache.py        # GraphCacheAdapter
 │   ├── tiered.py             # TieredCache
 │   └── embedding_cache.py    # EmbeddingCacheAdapter
+├── presentation/
+│   ├── cli.py                # CLIPresenter (thin wrapper)
+│   ├── formatters.py         # Output formatters (table, json, markdown)
+│   └── error_handler.py      # Business error → user message mapping
+├── artifacts/
+│   ├── registry.py           # ArtifactRegistry
+│   ├── exporters.py          # Export engines (JSON, GraphML, CSV, Markdown)
+│   └── schemas.py            # Export schema models
 ├── scanner.py                # FileSystemScanner
 ├── path_utils.py             # Cross-platform path utilities
 ├── insights.py               # Analytics engine
 └── encoder.py                # Embedding encoder wrapper
 ```
 
-## 12. State Machine Flow
+## 14. State Machine Flow
 
 ```
 CREATED → RECENTLY_UPDATED → RENAMED → DELETED
@@ -954,50 +1166,63 @@ CREATED → RECENTLY_UPDATED → RENAMED → DELETED
         RECENTLY_UPDATED (on modification)
 ```
 
-## 13. Architecture Decisions
+## 15. Architecture Decisions
 
-### 13.1 Adapter Pattern for Persistence
+### 15.1 Adapter Pattern for Persistence
 - Zero coupling to any database provider
 - Easy to swap providers without changing domain logic
 - Each adapter handles its own serialization/deserialization
 - Registry → adapter → provider (clean separation)
 
-### 13.2 Adapter Pattern for Cache
+### 15.2 Adapter Pattern for Cache
 - Embedding encode/decode operations are expensive → caching is critical
 - Cache keyed by `content_hash` not `file_path` (content can move, hash stays same)
 - TTL = 0 for embeddings (don't expire, only invalidate on content change)
 - Tiered cache recommended for production: RAM (hot) → Disk (warm) → DB (cold)
 
-### 13.3 Content vs Context Separation
+### 15.3 Content vs Context Separation
 - **Content** = file data (bytes, text, encoding, hash)
 - **Context** = semantic grouping (participants, relations, scope)
 - Completely different concerns, different lifecycles, different caches
 
-### 13.4 Embedding Strategy
+### 15.4 Embedding Strategy
 - Generate embeddings only for text/code files (skip binary)
 - Cache embeddings by content hash
 - Batch encode during scan (not on-demand)
 - Use `all-MiniLM-L6-v2` (384 dims) for offline, `text-embedding-3-small` (1536) for API-based
 
-### 13.5 Cypher & Graph Query Languages
+### 15.5 Cypher & Graph Query Languages
 - **Cypher** is Neo4j's query language, not a standalone component
 - It lives inside `GraphDBAdapter` as an implementation detail
 - Our architecture is query-language-agnostic via `PersistenceAdapter` ABC
 - Same applies to Gremlin (Amazon Neptune), GQL (upcoming standard)
 
-### 13.6 Graph Cache
+### 15.6 Graph Cache
 - Caches expensive graph traversal results (shortest paths, connected components, centrality)
 - Invalidated when semantic relations change (tracked via `SemanticRelationRegistry.version`)
 - Separate from node/embedding caches (different invalidation triggers)
 - TTL = 0 (only invalidate on relation mutations, not time-based)
 
-### 13.7 First Version Stack
+### 15.7 First Version Stack
 - **Persistence**: `DiskFileAdapter` (JSON for nodes, deferred format decision for embeddings)
 - **Cache**: `InMemoryLRUCache` + `GraphCacheAdapter` + `EmbeddingCacheAdapter`
 - **Embeddings**: `all-MiniLM-L6-v2` (offline, no API dependency)
 - **No external DB required** - works out of the box with disk files
 
-### 13.8 Tech Stack Discussion
+### 15.8 Tech Stack Discussion
 - Technology choices (file formats, embedding models, DB drivers) deferred until architecture is stable
 - Architecture decisions documented here are provider-agnostic
 - Adapter pattern ensures we can swap providers without refactoring domain logic
+
+### 15.9 Presentation Layer Isolation
+- CLI is a **thin wrapper** - zero business logic
+- All operations delegated to `FileSystemRegistry` and use cases
+- Input/Output contracts via Pydantic models (validation + formatting only)
+- Error mapping layer translates business errors to user-friendly messages
+- Enables future API/GUI layers without refactoring
+
+### 15.10 Artifact Schemas
+- Artifacts are **read-only snapshots** - never modify main registry
+- Multiple export formats (JSON, GraphML, CSV, Markdown, PlantUML)
+- Schemas designed for interoperability (Gephi, Neo4j import, visualization tools)
+- Versioned export format for backward compatibility
