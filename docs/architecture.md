@@ -617,6 +617,55 @@ class NoSQLAdapter(PersistenceAdapter):
     def full_text_search(self, query: str) -> list[UUID]: ...
 ```
 
+### 4.5 Disk Files Adapter (First Version)
+
+```python
+class DiskFileAdapter(PersistenceAdapter):
+    """
+    Adapter for flat file storage on disk.
+    First version persistence - no external dependencies.
+    """
+    
+    # Storage layout:
+    # .gitnexus_fs/
+    # ├── registry.json          # FileSystemRegistry metadata
+    # ├── starting_point.json    # StartingPointNode
+    # ├── nodes/
+    # │   ├── {uuid}.json        # Individual node files
+    # │   ├── files/             # FileNode files
+    # │   └── folders/           # FolderNode files
+    # ├── layers/
+    # │   ├── {depth}.json       # Layer files by depth
+    # ├── relations/
+    # │   ├── {uuid}.json        # Semantic relation files
+    # ├── contexts/
+    # │   ├── {uuid}.json        # Context files
+    # └── embeddings/
+    #     ├── {uuid}.json        # Embedding metadata
+    #     └── vectors/           # Binary vector files (.npy or similar - format TBD)
+    
+    def __init__(self, base_path: str): ...
+    
+    def _serialize_node(self, node: FileSystemNode) -> dict: ...
+    def _deserialize_node(self, data: dict) -> FileSystemNode: ...
+    
+    def batch_save(self, nodes: list[FileSystemNode]) -> None:
+        """Optimized bulk save."""
+        ...
+    
+    def compact(self) -> None:
+        """Clean up deleted nodes, merge small files."""
+        ...
+    
+    def export(self, format: str = "json") -> str:
+        """Export entire registry to a single file (JSON, YAML, etc)."""
+        ...
+    
+    def import_from(self, path: str) -> FileSystemRegistry:
+        """Import registry from exported file."""
+        ...
+```
+
 ## 5. Cache/Memory Layer (Adapter Pattern)
 
 All caching goes through **adapters** - zero coupling to any provider.
@@ -733,7 +782,37 @@ class NodeCacheAdapter(CacheAdapter):
         ...
 ```
 
-### 5.5 Cache Invalidation Strategy
+### 5.5 Graph Cache Adapter
+
+```python
+class GraphCacheAdapter(CacheAdapter):
+    """
+    Specialized cache for graph traversal results.
+    Caches expensive computations: shortest paths, connected components, centrality.
+    """
+    
+    def get_shortest_path(self, source_id: UUID, target_id: UUID) -> Optional[list[UUID]]: ...
+    def cache_shortest_path(self, source_id: UUID, target_id: UUID, path: list[UUID], ttl: int = 0) -> None: ...
+    
+    def get_connected_components(self) -> Optional[list[list[UUID]]]: ...
+    def cache_connected_components(self, components: list[list[UUID]], ttl: int = 0) -> None: ...
+    
+    def get_centrality_scores(self) -> Optional[dict[UUID, float]]: ...
+    def cache_centrality_scores(self, scores: dict[UUID, float], ttl: int = 0) -> None: ...
+    
+    def invalidate_graph_computation(self) -> None:
+        """Invalidate all cached graph results (triggered by relation changes)."""
+        ...
+    
+    def is_valid(self, relation_version: int) -> bool:
+        """
+        Check if cached graph results are still valid.
+        Uses relation registry version to detect staleness.
+        """
+        ...
+```
+
+### 5.6 Cache Invalidation Strategy
 
 ```python
 class CacheInvalidationPolicy(str, Enum):
@@ -801,15 +880,18 @@ All operations use absolute paths as ground truth, computed via `pathlib.PurePat
 
 ```python
 class PersistenceConfig(BaseModel):
-    adapter_type: str  # "graph" | "relational" | "nosql"
-    connection_string: str
+    adapter_type: str  # "disk" | "graph" | "relational" | "nosql"
+    base_path: Optional[str] = None         # For disk adapter
+    connection_string: Optional[str] = None # For DB adapters
     options: dict[str, Any] = {}
 
 class CacheConfig(BaseModel):
-    adapter_type: str  # "memory" | "tiered" | "redis"
+    adapter_type: str  # "memory" | "graph" | "tiered" | "redis"
     max_size: int = 1000
     ttl: int = 3600
     eviction_policy: CacheInvalidationPolicy = CacheInvalidationPolicy.LRU
+    graph_cache_enabled: bool = True
+    graph_cache_max_paths: int = 10000       # Max cached graph traversals
 
 class EmbeddingConfig(BaseModel):
     model: EmbeddingModel = EmbeddingModel.ALL_MINILM_L6_V2
@@ -846,12 +928,14 @@ src/
 │   └── registry.py           # FileSystemRegistry
 ├── persistence/
 │   ├── base.py               # PersistenceAdapter (ABC)
-│   ├── graph_db.py           # GraphDBAdapter
+│   ├── disk_file.py          # DiskFileAdapter (First Version)
+│   ├── graph_db.py           # GraphDBAdapter (uses Cypher under the hood)
 │   ├── relational_db.py      # RelationalDBAdapter
 │   └── nosql.py              # NoSQLAdapter
 ├── cache/
 │   ├── base.py               # CacheAdapter (ABC)
-│   ├── memory.py             # InMemoryCache
+│   ├── memory.py             # InMemoryLRUCache (First Version)
+│   ├── graph_cache.py        # GraphCacheAdapter
 │   ├── tiered.py             # TieredCache
 │   └── embedding_cache.py    # EmbeddingCacheAdapter
 ├── scanner.py                # FileSystemScanner
@@ -894,3 +978,26 @@ CREATED → RECENTLY_UPDATED → RENAMED → DELETED
 - Cache embeddings by content hash
 - Batch encode during scan (not on-demand)
 - Use `all-MiniLM-L6-v2` (384 dims) for offline, `text-embedding-3-small` (1536) for API-based
+
+### 13.5 Cypher & Graph Query Languages
+- **Cypher** is Neo4j's query language, not a standalone component
+- It lives inside `GraphDBAdapter` as an implementation detail
+- Our architecture is query-language-agnostic via `PersistenceAdapter` ABC
+- Same applies to Gremlin (Amazon Neptune), GQL (upcoming standard)
+
+### 13.6 Graph Cache
+- Caches expensive graph traversal results (shortest paths, connected components, centrality)
+- Invalidated when semantic relations change (tracked via `SemanticRelationRegistry.version`)
+- Separate from node/embedding caches (different invalidation triggers)
+- TTL = 0 (only invalidate on relation mutations, not time-based)
+
+### 13.7 First Version Stack
+- **Persistence**: `DiskFileAdapter` (JSON for nodes, deferred format decision for embeddings)
+- **Cache**: `InMemoryLRUCache` + `GraphCacheAdapter` + `EmbeddingCacheAdapter`
+- **Embeddings**: `all-MiniLM-L6-v2` (offline, no API dependency)
+- **No external DB required** - works out of the box with disk files
+
+### 13.8 Tech Stack Discussion
+- Technology choices (file formats, embedding models, DB drivers) deferred until architecture is stable
+- Architecture decisions documented here are provider-agnostic
+- Adapter pattern ensures we can swap providers without refactoring domain logic
