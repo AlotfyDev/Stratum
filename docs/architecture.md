@@ -97,6 +97,54 @@ class Layer(VersionedMixin):
     def remove_node(self, node_id: UUID) -> None: ...
 ```
 
+### 3.3 Semantic Relations (Composable Component)
+
+Each node composes a `SemanticRelations` sub-component that tracks non-hierarchical relationships.
+
+```python
+class SemanticRelationType(str, Enum):
+    DEPENDS_ON = "depends_on"         # File A depends on File B
+    REFERENCES = "references"         # File A references File B
+    IMPORTS = "imports"               # Module imports
+    CONTAINS_SEMANTIC = "contains_semantic"  # Folder contains files with semantic grouping
+    SIMILAR_TO = "similar_to"         # Content/type similarity
+    PRECEDES = "precedes"             # Execution/processing order
+    GROUPED_WITH = "grouped_with"     # User-defined grouping
+    CUSTOM = "custom"                 # Extensible custom relation
+
+class RelationDirection(str, Enum):
+    OUTBOUND = "outbound"  # This node → target
+    INBOUND = "inbound"    # Target → this node
+    BIDIRECTIONAL = "bidirectional"
+
+class SemanticRelation(VersionedMixin):
+    id: UUID = Field(default_factory=uuid4)
+    relation_type: SemanticRelationType
+    source_id: UUID
+    target_id: UUID
+    direction: RelationDirection = RelationDirection.OUTBOUND
+    confidence: float = 1.0              # 0.0-1.0 for inferred relations
+    description: str = ""
+    tags: list[str] = []                 # User-defined tags for filtering
+    metadata: dict[str, Any] = {}        # Extensible payload
+    
+    def reverse(self) -> "SemanticRelation":
+        """Return a relation with swapped source/target."""
+        ...
+
+class NodeSemanticRegistry(BaseModel):
+    """Per-node registry of semantic relations."""
+    node_id: UUID
+    outbound: dict[UUID, SemanticRelation] = {}   # relations FROM this node
+    inbound: dict[UUID, SemanticRelation] = {}    # relations TO this node
+    
+    def add_relation(self, relation: SemanticRelation) -> None: ...
+    def remove_relation(self, relation_id: UUID) -> None: ...
+    def get_relations_of_type(self, rel_type: SemanticRelationType) -> list[SemanticRelation]: ...
+    def get_related_nodes(self) -> list[UUID]: ...
+    def count(self) -> int: ...
+```
+
 ### 3.4 FileSystemNode (Base)
 
 ```python
@@ -108,6 +156,9 @@ class FileSystemNode(VersionedMixin):
     parent_id: Optional[UUID] = None
     children_ids: list[UUID] = []
     sibling_ids: list[UUID] = []
+    
+    # Composed semantic relations component
+    semantic_relations: NodeSemanticRegistry = Field(default_factory=NodeSemanticRegistry)
     
     def get_relative_path(self, starting_point: "StartingPointNode") -> PurePath: ...
     def relative_to(self, other: "FileSystemNode", starting_point: "StartingPointNode") -> PurePath: ...
@@ -174,6 +225,10 @@ class FileSystemRegistry(BaseModel):
     file_nodes: dict[UUID, FileNode] = {}
     folder_nodes: dict[UUID, FolderNode] = {}
     
+    # System-owned registries
+    semantic_relations: SemanticRelationRegistry = Field(default_factory=SemanticRelationRegistry)
+    contexts: ContextRegistry = Field(default_factory=ContextRegistry)
+    
     def add_node(self, node: FileSystemNode) -> None:
         """Add node to registry, update parent/layer references."""
         self.nodes[node.id] = node
@@ -223,6 +278,103 @@ class FileSystemRegistry(BaseModel):
         self.layers[node.depth] = layer
 ```
 
+### 3.9 Context (كيان مستقل)
+
+A `Context` groups nodes and their semantic relations under a named scope. The system owns all context instances via `ContextRegistry`.
+
+```python
+class ContextScope(str, Enum):
+    USER_DEFINED = "user_defined"       # Manually created by user
+    AUTO_DISCOVERED = "auto_discovered" # Inferred by system (e.g., dependency clusters)
+    PROJECT = "project"                 # Project-scoped context
+    FEATURE = "feature"                 # Feature-scoped context
+    TEMPORARY = "temporary"             # Session-based, non-persisted
+
+class Context(VersionedMixin):
+    id: UUID = Field(default_factory=uuid4)
+    name: str
+    description: str = ""
+    scope: ContextScope = ContextScope.USER_DEFINED
+    participants: list[UUID] = []              # Node IDs participating in this context
+    semantic_relations: list[UUID] = []        # Relation IDs relevant to this context
+    tags: list[str] = []                       # User-defined tags for filtering
+    metadata: dict[str, Any] = {}              # Extensible payload
+    
+    def add_participant(self, node_id: UUID) -> None: ...
+    def remove_participant(self, node_id: UUID) -> None: ...
+    def add_relation(self, relation_id: UUID) -> None: ...
+    def remove_relation(self, relation_id: UUID) -> None: ...
+    def get_participant_nodes(self, registry: FileSystemRegistry) -> list[FileSystemNode]: ...
+    def get_relations(self, semantic_registry: "SemanticRelationRegistry") -> list[SemanticRelation]: ...
+```
+
+### 3.10 ContextRegistry (System-Owned)
+
+```python
+class ContextRegistry(BaseModel):
+    """
+    System-owned registry for all Context instances.
+    The FileSystemRegistry holds a reference to this registry.
+    """
+    contexts: dict[UUID, Context] = {}
+    name_index: dict[str, UUID] = {}  # Quick lookup by name
+    
+    def create_context(self, name: str, description: str = "", scope: ContextScope = ContextScope.USER_DEFINED) -> Context: ...
+    def get_context(self, context_id: UUID) -> Context: ...
+    def get_context_by_name(self, name: str) -> Optional[Context]: ...
+    def delete_context(self, context_id: UUID) -> None: ...
+    
+    def add_participant(self, context_id: UUID, node_id: UUID) -> None: ...
+    def remove_participant(self, context_id: UUID, node_id: UUID) -> None: ...
+    def add_relation_to_context(self, context_id: UUID, relation_id: UUID) -> None: ...
+    
+    def get_contexts_for_node(self, node_id: UUID) -> list[Context]:
+        """Find all contexts that include this node."""
+        ...
+    
+    def get_contexts_for_relation(self, relation_id: UUID) -> list[Context]:
+        """Find all contexts that include this relation."""
+        ...
+    
+    def find_overlap(self, context_a_id: UUID, context_b_id: UUID) -> dict[str, list[UUID]]:
+        """Find shared participants and relations between two contexts."""
+        ...
+```
+
+### 3.11 SemanticRelationRegistry (Global)
+
+```python
+class SemanticRelationRegistry(BaseModel):
+    """
+    Global registry for all semantic relations across all nodes.
+    Enables cross-node queries, graph traversal, and context-aware filtering.
+    """
+    relations: dict[UUID, SemanticRelation] = {}
+    type_index: dict[SemanticRelationType, list[UUID]] = {}   # Relations by type
+    source_index: dict[UUID, list[UUID]] = {}                 # Relations by source node
+    target_index: dict[UUID, list[UUID]] = {}                 # Relations by target node
+    
+    def add_relation(self, relation: SemanticRelation) -> None: ...
+    def remove_relation(self, relation_id: UUID) -> None: ...
+    def get_relation(self, relation_id: UUID) -> SemanticRelation: ...
+    
+    def get_relations_by_type(self, rel_type: SemanticRelationType) -> list[SemanticRelation]: ...
+    def get_relations_from_node(self, source_id: UUID) -> list[SemanticRelation]: ...
+    def get_relations_to_node(self, target_id: UUID) -> list[SemanticRelation]: ...
+    
+    def get_connected_nodes(self, node_id: UUID) -> list[UUID]:
+        """All nodes connected to this node (inbound + outbound)."""
+        ...
+    
+    def find_path(self, source_id: UUID, target_id: UUID, max_depth: int = 10) -> list[UUID]:
+        """BFS/DFS to find semantic path between two nodes."""
+        ...
+    
+    def get_subgraph(self, context: Context) -> list[SemanticRelation]:
+        """Extract relations that belong to a specific context."""
+        ...
+```
+
 ## 4. Cross-Platform Path Handling
 
 - Store `absolute_path` as string (OS-native from scan)
@@ -257,6 +409,18 @@ All operations use absolute paths as ground truth, computed via `pathlib.PurePat
 - Tree balance metrics
 - Path length statistics
 
+### Context-based:
+- Context size (participants count)
+- Relation density within context
+- Cross-context node overlap
+- Context clustering analysis
+
+### Semantic Graph:
+- Relation type distribution
+- Graph connectivity metrics
+- Orphan nodes (no semantic relations)
+- Highly connected hubs (nodes with many relations)
+
 ## 7. Configuration
 
 ```python
@@ -274,15 +438,17 @@ class ScanConfig(BaseModel):
 ```
 src/
 ├── models/
-│   ├── enums.py          # NodeState, OSPlatform
-│   ├── mixins.py         # VersionedMixin
-│   ├── layer.py          # Layer
-│   ├── nodes.py          # FileSystemNode, FileNode, FolderNode
-│   ├── starting_point.py # StartingPointNode
-│   └── registry.py       # FileSystemRegistry
-├── scanner.py            # FileSystemScanner
-├── path_utils.py         # Cross-platform path utilities
-└── insights.py           # Analytics engine
+│   ├── enums.py              # NodeState, OSPlatform, SemanticRelationType, ContextScope, RelationDirection
+│   ├── mixins.py             # VersionedMixin
+│   ├── semantic_relations.py # SemanticRelation, NodeSemanticRegistry, SemanticRelationRegistry
+│   ├── context.py            # Context, ContextRegistry
+│   ├── layer.py              # Layer
+│   ├── nodes.py              # FileSystemNode, FileNode, FolderNode
+│   ├── starting_point.py     # StartingPointNode
+│   └── registry.py           # FileSystemRegistry
+├── scanner.py                # FileSystemScanner
+├── path_utils.py             # Cross-platform path utilities
+└── insights.py               # Analytics engine
 ```
 
 ## 9. State Machine Flow
