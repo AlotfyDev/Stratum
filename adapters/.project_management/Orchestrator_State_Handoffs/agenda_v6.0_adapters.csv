@@ -1,0 +1,73 @@
+task_id,name,domain,priority,status,assigned_to,source_file,sub_graph_file,est_hours,notes
+A-01,Adapter Provider Interfaces (ABCs),Adapters,P0,completed,sub-agent,adapters/interfaces.py,,0.5,EmbeddingAdapter GraphDBAdapter VectorIndexAdapter
+A-02,ONNX Embedding Adapter,Adapters,P0,completed,sub-agent,adapters/embedding.py,,1.5,e5-small onnxruntime CPU 384d
+A-03,Kuzu Graph Adapter,Adapters,P0,completed,sub-agent,adapters/graph.py,,1,Kuzu v0.11.3 embedded LPG Cypher (has update_node)
+A-04,FAISS Vector Index Adapter,Adapters,P0,completed,sub-agent,adapters/vector_index.py,,0.5,IndexFlatIP IndexFlatL2 IndexIDMap (has remove)
+A-05,Pipeline ABCs + Ingestion/Semantic,Adapters,P0,completed,sub-agent,adapters/pipeline.py,,2,ProcessingUnit Stage Pipeline ABCs (46 lines unchanged)
+A-06,AdapterFactory,Adapters,P0,completed,sub-agent,adapters/factory.py,,0.3,Static factory DI-ready
+A-07,Loaders (DiskFile Directory Taxonomy),Adapters,P0,completed,sub-agent,adapters/pipeline.py,,1.5,DiskFileLoader DirectoryLoader TaxonomyLoader
+A-08,TaxonomyLoader node_types filter,Adapters,P0,completed,sub-agent,adapters/pipeline.py,,0.5,frozenset[str] None=all
+A-09,Parser Architecture Spec,-,P0,completed,sub-agent,.project_management/Specs/00_parser_design_spec.md,,1,Parser ABC ParsedArtifact 5 category ABCs
+A-10,Router + Collector Spec,-,P0,completed,sub-agent,.project_management/Specs/01_router_collector_spec.md,,1,ParserRouter ParsedContentCollector line_span
+A-11,Adapter Providers Spec,-,P0,completed,sub-agent,.project_management/Specs/02_adapter_providers_spec.md,,0.5,Document existing adapter decisions
+A-12,Loader + Pipeline Spec,-,P0,completed,sub-agent,.project_management/Specs/03_loader_pipeline_spec.md,,0.5,Document loader/pipeline decisions
+A-13,Taxonomy Rich Ingestion,Adapters,P0,completed,sub-agent,adapters/taxonomy_ingestion.py,,2.5,5 node tables 19 rel tables 158 nodes 264 edges (legacy)
+A-14,Integration Test (end-to-end),Adapters,P0,completed,sub-agent,(various),,,1,Full round-trip verified PASS
+LS-01,Add update_node()+remove() to GraphDBAdapter+VectorIndexAdapter ABCs,Adapters,P0,completed,sub-agent,adapters/interfaces.py,,0.5,Added abstract methods for lifecycle state support
+LS-02,Implement update_node() in KuzuGraphAdapter + remove() in FaissVectorIndexAdapter,Adapters,P0,completed,sub-agent,adapters/graph.py;adapters/vector_index.py,,0.5,Concrete implementations using SET MATCH and remove_ids
+LS-03,Taxonomy PK change: UUID string PK instead of sequential INT64,Adapters,P0,completed,sub-agent,adapters/stages/taxonomy_graph_storage.py,,1,Schema uses STRING PK; node insert checks existing by UUID
+LS-04,_TaxonomyDiffStage: new stage to diff in-memory vs stored DB,Adapters,P0,completed,sub-agent,adapters/stages/taxonomy_diff.py,,2,111-line new file; computes CREATED/ACTIVE/UPDATED/DELETED/SUPERSEDED
+LS-05,Refactor _EnumPopulateUnit to use MERGE by name,Adapters,P0,completed,sub-agent,adapters/stages/taxonomy_graph_storage.py,,0.5,Idempotent enum population via MERGE
+LS-06,Refactor _ClassifyUnit for lifecycle-aware classification,Adapters,P0,completed,sub-agent,adapters/stages/taxonomy_graph_storage.py,,1,Only processes CREATED/UPDATED; skips ACTIVE; deletes rels for DELETED
+LS-07,Refactor _TaxonomyEdgeUnit for lifecycle-aware edges,Adapters,P0,completed,sub-agent,adapters/stages/taxonomy_graph_storage.py,,1,Checks state before create/delete; handles SUPERSEDED
+LS-08,Integrate _TaxonomyDiffStage into TaxonomyIngestionPipeline with mode param,Adapters,P0,completed,sub-agent,adapters/pipelines/taxonomy.py;,0.5,mode: Literal["recreate" "incremental"]; diff stage inserted for incremental
+LS-09,Smoke test: Lifecycle State taxonomy pipeline,Adapters,P0,completed,sub-agent,,,,1,recreate + incremental modes verified; UUID PK stable; no duplicate edges
+LC-01,Add lifecycle_state STRING column to per-artifact-type node tables,Adapters,P1,completed,sub-agent,adapters/stages/graph_storage.py,,0.5,incremental mode uses ALTER TABLE ADD COLUMN; recreate includes in schema
+LC-02,Replace CREATE with UPSERT in _GraphStorageUnit,Adapters,P1,completed,sub-agent,adapters/stages/graph_storage.py,,1,MATCH-check then update_node() or insert_node() for idempotent writes
+LC-03,Add remove() before add() in _VectorIndexUnit,Adapters,P1,completed,sub-agent,adapters/stages/vector_index.py,,0.5,remove(ids) then add(embeddings ids) for idempotent FAISS
+LC-04,Add mode param to IngestionPipeline.run(),Adapters,P1,completed,sub-agent,adapters/pipelines/content.py,,0.5,mode: Literal["recreate" "incremental"]; GraphStorageStage receives mode
+LC-05,Smoke test: Lifecycle State content pipeline with real .md files,Adapters,P1,completed,sub-agent,,,,1,First run incremental re-run and recreate mode all verified (merges former P-09)
+LC-06,SourceFileRegistry + deletion detection,Adapters,P2,completed,sub-agent,adapters/stages/path_to_taxonomy.py;adapters/cache/_stages/cache_filter.py,,1,"Replaced by Path nodes + CacheFilter deletion + File→Content cascade"
+C-01,NodeCacheStore + HashCacheStore + EmbeddingCacheStore,Adapters,P1,completed,sub-agent,adapters/cache/_stores/,,3,"in-memory dicts, by_path/by_type indexes, LRU eviction"
+C-02,NodeMetadataCacheStore + QueryCacheStore + RunStateStore,Adapters,P1,completed,sub-agent,adapters/cache/_stores/,,1.5,"lightweight indexes, metadata API, persistence"
+C-03,CacheManager orchestrator + CacheConfig,Adapters,P1,completed,sub-agent,adapters/cache/_manager.py,,1,"central manager: init, refresh, checkpoint, invalidate, stats"
+C-04,CacheFilterStage,Adapters,P1,completed,sub-agent,adapters/cache/_stages/cache_filter.py,,2,"cross-refs NodeCacheStore/HashCacheStore/EmbeddingCacheStore"
+C-05,Wire CacheFilterStage + CachedEmbeddingAdapter into pipelines,Adapters,P1,completed,sub-agent,adapters/pipelines/taxonomy.py;adapters/pipelines/content.py,,1.5,"insert CacheFilterStage at front of both pipelines"
+C-06,NodeType.PATH + AbsolutePath/RelativePath + ContentNode rename,Core,P0,completed,sub-agent,taxonomy/core.py;taxonomy/main.py,,3,"Added PATH enum, AbsolutePath/RelativePath nodes, renamed FileNode→ContentNode, fixed relationships"
+G-01,GitDetector + RunStateStore metadata wiring,Adapters,P1,completed,sub-agent,adapters/cache/_detector.py;adapters/cache/_stores/run_state_store.py,,1,"detect git availability, auto-mode selection"
+G-02,GitCommitGate stage (commit hash gate),Adapters,P1,completed,sub-agent,adapters/cache/_stages/git_gate.py,,0.5,"skip pipeline when HEAD unchanged"
+G-03,GitDiffStage + GitChangeStore (diff --name-status),Adapters,P1,completed,sub-agent,adapters/cache/_stages/git_diff.py;adapters/cache/_stores/git_change_store.py,,2,"parse diff, produce GitChange[]; CacheFilterStage consumes"
+G-04,PATH_UPDATED lifecycle state + NodeCacheStore.handle_rename(),Adapters,P1,completed,sub-agent,adapters/stages/taxonomy_diff.py;adapters/cache/_stores/node_store.py,,1,"new enum member, Kuzu source_file update, by_path reindex"
+P-01,Implement Parser(ABC) + ParsedArtifact,Adapters,P0,completed,sub-agent,adapters/pipeline.py,,1,Parser ABCs and data classes
+P-02,Implement MarkdownStructuredParser,Adapters,P0,completed,sub-agent,adapters/parsers/markdown.py,,2,Identifies prose code diagram table blocks by line_span
+P-03,Implement PythonParser template w/ hooks,Adapters,P1,completed,sub-agent,adapters/parsers/code/python.py,,2,Unblocked — stages are stable; P1 priority
+P-04,Implement PlantUmlParser,Adapters,P1,completed,sub-agent,adapters/parsers/diagram/plantuml.py,,1,P1 — reads PlantUML DSL from text blocks
+P-05,DoclingPDFParser stub,Adapters,P2,completed,sub-agent,adapters/parsers/pdf/docling.py,,2,wraps IBM Docling CPU-only
+P-06,Implement GenericParser fallback,Adapters,P1,completed,sub-agent,adapters/parsers/generic/raw.py,,0.5,P1 — raw text as-is fallback
+P-07,Implement ParserRouter + Collector,Adapters,P0,completed,sub-agent,adapters/router.py,,2,Route by extension to abstract Parser categories
+P-08,Integrate ParseAndCollectStage into IngestionPipeline,Adapters,P0,completed,sub-agent,adapters/stages/parse.py;adapters/pipelines/content.py,,1,Inserted between Loader and Embed; smoke-tested with 8 artifacts
+P-09,Integration test: markdown through full pipeline,MERGED,P1,completed,sub-agent,(merged into LC-05),,,,Merged into LC-05 — no longer a standalone task
+P-10,TaxonomyIngestionPipeline (design + implementation),Adapters,P0,completed,sub-agent,adapters/pipelines/taxonomy.py;adapters/stages/taxonomy_load.py;adapters/stages/taxonomy_graph_storage.py;adapters/stages/query.py,,2,5 processing units + diff stage (now 6 units with _TaxonomyDiffStage)
+P-11,Module refactor (pipeline.py -> stages/ + pipelines/),Adapters,P0,completed,sub-agent,adapters/stages/ (9 files);adapters/pipelines/ (3 files);adapters/pipeline.py,,1.5,pipeline.py stripped to 46-line ABCs
+P-12,Clean taxonomy_ingestion.py (remove deprecated code),Adapters,P0,completed,sub-agent,adapters/taxonomy_ingestion.py,,0.5,ingest_taxonomy() removed entirely; no backward compat
+P-13,Stage Handoff Data Schemas Spec (payload contracts),Adapters,P2,completed,sub-agent,.project_management/Specs/Cache_Model/10_payload_contracts_spec.md,,1,Deferred from P1 — now unblocked; document payload contracts between stages
+P-14,PythonParser full AST-based strategies,Adapters,P3,completed,sub-agent,adapters/parsers/code/python.py,,2,"8 strategies: Docstring Import Class Function Assignment Pattern Symbol ControlFlow"
+P-15,Complete PlantUmlParser implementation,Adapters,P3,completed,sub-agent,adapters/parsers/diagram/plantuml.py,,1,"Superseded by P-04 — agenda error, marking completed"
+CS-01,Flush handle_rename/cascade_rename to Kuzu,Adapters,P0,completed,sub-agent,adapters/cache/_manager.py;adapters/cache/_stages/git_diff.py,,2,"flush_renames() writes to Kuzu + updates cache consistency"
+CS-02,Checkpoint NodeCacheStore + NodeMetadataCacheStore,Adapters,P0,completed,sub-agent,adapters/cache/_manager.py;adapters/cache/_stores/node_store.py,,1,"save()/load() added to both stores; wired into save_checkpoint/load_checkpoint"
+CS-03,ABC inheritance for KuzuGraphAdapter + FaissVectorIndexAdapter,Adapters,P1,completed,sub-agent,adapters/graph.py;adapters/vector_index.py;adapters/interfaces.py,,1,"Both adapters now inherit from ABCs; CacheManager typed GraphDBAdapter | None"
+P-16,Resume Stratum documentation (Error_Handling Concurrency_Model),Docs,P2,completed,sub-agent,docs/00_index.md;docs/15_cache_model.md;docs/17_error_handling.md;docs/18_concurrency_model.md,,2,Resume documentation topics
+P-17,Bi-directional taxonomy↔content query interface,Adapters,P2,completed,sub-agent,adapters/queries/bidirectional.py;test_p22_integration.py,,3,"Uses (:Path) as bridge between Taxonomy(source_file) and Content(source_path/path_hash) — Cypher query + 218 tests"
+P-18,Extended CodeParser strategies (AST-based symbol-based),Adapters,P3,completed,sub-agent,adapters/parsers/code/strategies.py,,2,"Added PatternStrategy SymbolStrategy(symtable) ControlFlowStrategy"
+P-19,Per-language parsers (JS CPP),Adapters,P3,pending,unassigned,adapters/parsers/code/,,2,Additional language support
+P-20,Alternative PDF parser (LiteParse),Adapters,P3,pending,unassigned,adapters/parsers/pdf/liteparse.py,,2,Optional spatial layout parser
+P-21,Combined Cypher + semantic query interface,Adapters,P3,pending,unassigned,,,,,2,Design + prototype
+P-24,DotParser (Graphviz .dot),Adapters,P1,completed,sub-agent,adapters/parsers/diagram/dot.py,,1,Graphviz .dot parser (new — this session)
+GAP-Pt4,CacheFilter set-based comparison (Phase 1),Adapters,P1,completed,sub-agent,adapters/cache/_stages/cache_filter.py,,1.5,set(scanned)-set(stored) classified output
+GAP-Pt1Pt7Pt6,Model refactor Path/Folder/File/Layer + lifecycle (Phase 2),Adapters,P1,completed,sub-agent,taxonomy/core.py;adapters/stages/path_to_taxonomy.py,,5,"New Kuzu tables: Path Folder File Layer + HAS_PATH edges"
+GAP-Pt2Pt9,Entry point run-time config + is_entry_point (Phase 3),Adapters,P1,completed,sub-agent,adapters/pipelines/path.py;adapters/stages/path_scan.py,,2.5,"entry_point_path in run(), not __init__()"
+GAP-Pt3,Relative path derivation (Phase 4),Adapters,P2,completed,sub-agent,adapters/stages/path_to_taxonomy.py,,0.5,os.path.relpath at scan time
+GAP-Pt8Pt5,Lifecycle propagation + rename cascade (Phase 5),Adapters,P1,completed,sub-agent,adapters/stages/path_to_taxonomy.py;adapters/cache/_stores/node_store.py;adapters/cache/_stages/git_diff.py,,2,"cascade_rename() + lifecycle_state from cache_classification"
+G-05,QueryCacheStore invalidation on model change,Adapters,P3,completed,sub-agent,adapters/cache/_stores/query_store.py,,1,"model_name in cache key — zero stale results"
+P-22,Cross-pipeline integration test (Path→Content→Taxonomy),Adapters,P2,completed,sub-agent,test_p22_integration.py,,2,"150 tests, 8 scenarios (S1-S10+S11+S12)"
+P-23,Pipeline error recovery (retry, skip, abort),Adapters,P2,completed,sub-agent,adapters/recovery.py;adapters/pipeline.py,,3,"RecoveryPolicy: RETRY SKIP_STAGE ABORT ABORT_CLEANUP + backoff"

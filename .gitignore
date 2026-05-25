@@ -7,11 +7,28 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+*.egg/
 
 # Virtual environments
 venv/
 .env/
+.venv/
 
 # IDE
 .vscode/
 .idea/
+
+# Pytest
+.pytest_cache/
+
+# ONNX / ML model files (user downloads separately)
+*.onnx
+*.bin
+models/
+
+# Ruff
+.ruff_cache/
+
+# OS
+Thumbs.db
+.DS_Store

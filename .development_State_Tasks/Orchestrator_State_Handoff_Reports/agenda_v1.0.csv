@@ -1,0 +1,13 @@
+task_id,name,domain,priority,status,assigned_to,source_file,sub_graph_file,est_hours,notes
+1,Error Handling & Recovery,Infrastructure,P1,completed,automated,docs/Error_Handling_Recovery/error_handling_recovery.md,taxonomy/subgraphs/error_handling.py,6,"Circuit breaker, retry, graceful degradation, corruption recovery. Validated: 30 nodes, 30 bridges, 0 errors"
+2,Concurrency Model,Infrastructure,P1,pending,--,docs/Concurrency_Model/,taxonomy/subgraphs/concurrency_model.py,5,"Thread safety, async vs sync, lock management, race conditions"
+3,Observability & Monitoring,Infrastructure,P2,pending,--,docs/Observability_Monitoring/,taxonomy/subgraphs/observability_monitoring.py,5,"Logging, metrics, health checks, tracing, dashboards"
+4,Performance & Scaling,Infrastructure,P2,pending,--,docs/Performance_Scaling/,taxonomy/subgraphs/performance_scaling.py,5,"Memory limits, bottleneck analysis, optimization strategies, large codebases"
+5,Use Cases & User Journeys,Cross_Domain,P2,pending,--,docs/Use_Cases_UserJourneys/,taxonomy/subgraphs/use_cases_user_journeys.py,4,"End-to-end scenarios, user flows, interaction patterns"
+6,Testing Strategy,Cross_Domain,P2,pending,--,docs/Testing_Strategy/,taxonomy/subgraphs/testing_strategy.py,5,"Unit, integration, golden file tests; fixtures, mocks, CI"
+7,Security Model,Infrastructure,P3,pending,--,docs/Security_Model/,taxonomy/subgraphs/security_model.py,3,"Path traversal, permission handling, sensitive file filtering"
+8,Versioning & Migration,Cross_Domain,P3,pending,--,docs/Versioning_Migration/,taxonomy/subgraphs/versioning_migration.py,3,"Registry format versioning, backward compat, migration strategies"
+9,Configuration Management,Cross_Domain,P3,pending,--,docs/Configuration_Management/,taxonomy/subgraphs/configuration_management.py,3,"Config file format, env vars, profiles, validation"
+10,Event & Notification System,Infrastructure,P3,pending,--,docs/Event_Notification_System/,taxonomy/subgraphs/event_notification_system.py,3,"Events, hooks, callbacks, external integrations"
+11,Ownership Modeling,Cross_Domain,P3,pending,--,docs/Ownership_Modeling/,taxonomy/subgraphs/ownership_modeling.py,4,"Entity ownership, boundaries, transfer, tracking"
+12,System Architecture Dependency Model,Cross_Domain,P3,pending,--,docs/System_Architecture_Dependency_Model/,taxonomy/subgraphs/system_architecture_dependency_model.py,4,"Internal module coupling, dependency graph, circular deps"
